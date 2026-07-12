@@ -1,0 +1,479 @@
+-- ============================================================
+--  GAG2 MAIL FRUITS BY VALUE
+--  Type a username + a target value (1b, 500m, 250k)
+--  Script picks your highest-value fruits summing to that target
+--  and mails them in batches of 20.
+-- ============================================================
+if game:GetService("CoreGui"):FindFirstChild("GAG_MailByValue") then
+    game:GetService("CoreGui").GAG_MailByValue:Destroy()
+end
+
+local Players    = game:GetService("Players")
+local CoreGui    = game:GetService("CoreGui")
+local RS         = game:GetService("ReplicatedStorage")
+local UIS        = game:GetService("UserInputService")
+local lp         = Players.LocalPlayer
+local Networking = require(RS.SharedModules.Networking)
+
+local IS_MOBILE = UIS.TouchEnabled and not UIS.MouseEnabled
+local BATCH_SIZE = 20
+local BATCH_COOLDOWN = 10
+
+-- =================== FORMAT ===================
+local function fmtVal(m)
+    if m >= 1000 then return string.format("%.2fB", m/1000)
+    elseif m >= 1 then return string.format("%.1fM", m)
+    elseif m >= 0.001 then return string.format("%dK", math.floor(m*1000))
+    else return "0" end
+end
+
+-- Parse "1b" / "500m" / "250k" / "1000" → value in MILLIONS
+local function parseTarget(s)
+    s = tostring(s):lower():gsub("[%s,_]", "")
+    if s == "" then return 0 end
+    local n, suf = s:match("^([%d%.]+)([kmbt]?)$")
+    if not n then return tonumber(s) or 0 end
+    n = tonumber(n) or 0
+    if suf == "b" then return n * 1000
+    elseif suf == "m" then return n
+    elseif suf == "k" then return n / 1000
+    elseif suf == "t" then return n * 1000000
+    else return n end   -- plain number = M
+end
+
+-- =================== BACKPACK SCAN ===================
+local function scanBackpackBase()
+    local out = {}
+    for _, container in ipairs({ lp:FindFirstChildOfClass("Backpack"), lp.Character }) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:GetAttribute("HarvestedFruit") and tool:GetAttribute("Id") then
+                    table.insert(out, {
+                        id = tool:GetAttribute("Id"),
+                        name = tool:GetAttribute("FruitName") or tool.Name,
+                        mutation = tool:GetAttribute("Mutation") or "",
+                        sm = tool:GetAttribute("SizeMultiplier") or 0,
+                        favorite = tool:GetAttribute("IsFavorite") == true,
+                        value = 0,
+                    })
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function scanWithBid(onProgress)
+    local fruits = scanBackpackBase()
+    local total = #fruits
+    if total == 0 then return fruits end
+    local BATCH = 10
+    local i = 1
+    while i <= total do
+        local bEnd = math.min(i + BATCH - 1, total)
+        local pending = bEnd - i + 1
+        for j = i, bEnd do
+            local e = fruits[j]
+            task.spawn(function()
+                local ok, res = pcall(function()
+                    return Networking.NPCS.GetFruitBid:Fire(e.id)
+                end)
+                if ok and res then
+                    e.value = (res.CurrentSellValue or res.CurrentOffer or res.BidPrice or 0) / 1000000
+                end
+                pending = pending - 1
+            end)
+        end
+        local t0 = tick()
+        while pending > 0 and tick()-t0 < 3 do task.wait(0.03) end
+        if onProgress then onProgress(math.min(bEnd, total), total) end
+        i = bEnd + 1
+        if i <= total then task.wait(0.12) end
+    end
+    table.sort(fruits, function(a, b) return a.value > b.value end)
+    return fruits
+end
+
+-- =================== UI ===================
+local C = {
+    bg=Color3.fromRGB(14,14,20), panel=Color3.fromRGB(20,20,28),
+    border=Color3.fromRGB(42,42,58), text=Color3.fromRGB(215,215,228),
+    muted=Color3.fromRGB(100,100,120), accent=Color3.fromRGB(90,210,130),
+    accentDim=Color3.fromRGB(30,65,45), gold=Color3.fromRGB(255,195,55),
+    blue=Color3.fromRGB(80,140,255), blueDim=Color3.fromRGB(25,35,65),
+    danger=Color3.fromRGB(220,80,80), dangerDim=Color3.fromRGB(70,25,25),
+}
+
+local W, H = IS_MOBILE and 340 or 400, IS_MOBILE and 540 or 500
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "GAG_MailByValue"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = CoreGui
+
+local main = Instance.new("Frame", gui)
+main.Size = UDim2.new(0, W, 0, H)
+main.Position = UDim2.new(0.5, -W/2, 0.5, -H/2)
+main.BackgroundColor3 = C.bg
+main.BorderSizePixel = 0
+main.Active = true
+main.Draggable = true
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
+local stroke = Instance.new("UIStroke", main); stroke.Color = C.blue; stroke.Thickness = 1
+
+-- Header
+local hdr = Instance.new("Frame", main)
+hdr.Size = UDim2.new(1, 0, 0, 32)
+hdr.BackgroundColor3 = Color3.fromRGB(10,20,40)
+hdr.BorderSizePixel = 0
+Instance.new("UICorner", hdr).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel", hdr)
+title.Size = UDim2.new(1, -50, 1, 0)
+title.Position = UDim2.new(0, 12, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "📬 Mail Fruits by Value"
+title.TextColor3 = C.blue
+title.TextSize = 12
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+
+local closeBtn = Instance.new("TextButton", hdr)
+closeBtn.Size = UDim2.new(0, 24, 0, 20)
+closeBtn.Position = UDim2.new(1, -30, 0.5, -10)
+closeBtn.BackgroundColor3 = C.dangerDim
+closeBtn.BorderSizePixel = 0
+closeBtn.Text = "✕"
+closeBtn.TextColor3 = C.danger
+closeBtn.TextSize = 12
+closeBtn.Font = Enum.Font.GothamBold
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
+closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+-- Recipient input
+local function label(text, y)
+    local l = Instance.new("TextLabel", main)
+    l.Size = UDim2.new(0, 100, 0, 16)
+    l.Position = UDim2.new(0, 10, 0, y)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = C.muted
+    l.TextSize = 10
+    l.Font = Enum.Font.GothamBold
+    l.TextXAlignment = Enum.TextXAlignment.Left
+end
+
+local function inputBox(placeholder, y, color)
+    local f = Instance.new("Frame", main)
+    f.Size = UDim2.new(1, -20, 0, 26)
+    f.Position = UDim2.new(0, 10, 0, y)
+    f.BackgroundColor3 = C.panel
+    f.BorderSizePixel = 0
+    Instance.new("UICorner", f).CornerRadius = UDim.new(0, 4)
+    Instance.new("UIStroke", f).Color = C.border
+    local b = Instance.new("TextBox", f)
+    b.Size = UDim2.new(1, -10, 1, 0)
+    b.Position = UDim2.new(0, 6, 0, 0)
+    b.BackgroundTransparency = 1
+    b.PlaceholderText = placeholder
+    b.PlaceholderColor3 = C.muted
+    b.Text = ""
+    b.TextColor3 = color or C.text
+    b.TextSize = 11
+    b.Font = Enum.Font.GothamBold
+    b.TextXAlignment = Enum.TextXAlignment.Left
+    b.ClearTextOnFocus = false
+    return b
+end
+
+label("RECIPIENT USERNAME", 42)
+local nameBox = inputBox("e.g. Roblox_User123", 60, C.blue)
+
+label("TARGET VALUE  (1b / 500m / 250k)", 92)
+local amtBox = inputBox("e.g. 500m", 110, C.gold)
+
+-- Scan button + status
+local scanBtn = Instance.new("TextButton", main)
+scanBtn.Size = UDim2.new(0.5, -12, 0, 26)
+scanBtn.Position = UDim2.new(0, 10, 0, 144)
+scanBtn.BackgroundColor3 = C.accentDim
+scanBtn.BorderSizePixel = 0
+scanBtn.Text = "🔍 Scan Backpack"
+scanBtn.TextColor3 = C.accent
+scanBtn.TextSize = 11
+scanBtn.Font = Enum.Font.GothamBold
+Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 4)
+
+local previewBtn = Instance.new("TextButton", main)
+previewBtn.Size = UDim2.new(0.5, -12, 0, 26)
+previewBtn.Position = UDim2.new(0.5, 2, 0, 144)
+previewBtn.BackgroundColor3 = C.blueDim
+previewBtn.BorderSizePixel = 0
+previewBtn.Text = "👁 Preview"
+previewBtn.TextColor3 = C.blue
+previewBtn.TextSize = 11
+previewBtn.Font = Enum.Font.GothamBold
+Instance.new("UICorner", previewBtn).CornerRadius = UDim.new(0, 4)
+
+local statusLbl = Instance.new("TextLabel", main)
+statusLbl.Size = UDim2.new(1, -20, 0, 16)
+statusLbl.Position = UDim2.new(0, 10, 0, 176)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "Scan backpack first, then set target + preview."
+statusLbl.TextColor3 = C.muted
+statusLbl.TextSize = 10
+statusLbl.Font = Enum.Font.GothamMedium
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+-- Plan scroll
+local planScroll = Instance.new("ScrollingFrame", main)
+planScroll.Size = UDim2.new(1, -20, 1, -246)
+planScroll.Position = UDim2.new(0, 10, 0, 200)
+planScroll.BackgroundColor3 = C.panel
+planScroll.BorderSizePixel = 0
+planScroll.ScrollBarThickness = 4
+planScroll.ScrollBarImageColor3 = C.border
+planScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+planScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+Instance.new("UICorner", planScroll).CornerRadius = UDim.new(0, 5)
+local planLay = Instance.new("UIListLayout", planScroll)
+planLay.Padding = UDim.new(0, 1)
+local planPad = Instance.new("UIPadding", planScroll)
+planPad.PaddingLeft = UDim.new(0, 6); planPad.PaddingTop = UDim.new(0, 4)
+planPad.PaddingRight = UDim.new(0, 6); planPad.PaddingBottom = UDim.new(0, 4)
+
+local function planLog(text, color)
+    local l = Instance.new("TextLabel", planScroll)
+    l.BackgroundTransparency = 1
+    l.Size = UDim2.new(1, -4, 0, 14)
+    l.Text = text
+    l.TextColor3 = color or C.text
+    l.TextSize = 10
+    l.Font = Enum.Font.GothamMedium
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.TextWrapped = true
+    l.AutomaticSize = Enum.AutomaticSize.Y
+end
+
+local function clearPlan()
+    for _, c in ipairs(planScroll:GetChildren()) do
+        if c:IsA("TextLabel") then c:Destroy() end
+    end
+end
+
+-- Confirm button
+local confirmBtn = Instance.new("TextButton", main)
+confirmBtn.Size = UDim2.new(1, -20, 0, 30)
+confirmBtn.Position = UDim2.new(0, 10, 1, -40)
+confirmBtn.BackgroundColor3 = Color3.fromRGB(20,20,30)
+confirmBtn.BorderSizePixel = 0
+confirmBtn.Text = "Confirm + Send"
+confirmBtn.TextColor3 = Color3.fromRGB(50,50,70)
+confirmBtn.TextSize = 12
+confirmBtn.Font = Enum.Font.GothamBold
+confirmBtn.Active = false
+Instance.new("UICorner", confirmBtn).CornerRadius = UDim.new(0, 5)
+
+local function setConfirm(enabled)
+    confirmBtn.Active = enabled
+    confirmBtn.BackgroundColor3 = enabled and C.accentDim or Color3.fromRGB(20,20,30)
+    confirmBtn.TextColor3 = enabled and C.accent or Color3.fromRGB(50,50,70)
+end
+
+-- =================== STATE ===================
+local backpackFruits = {}
+local currentPlan = nil       -- { batches = {...}, recipientId, username }
+local busy = false
+
+-- =================== SCAN HANDLER ===================
+scanBtn.MouseButton1Click:Connect(function()
+    if busy then return end
+    busy = true
+    scanBtn.Text = "Scanning..."
+    setConfirm(false); currentPlan = nil; clearPlan()
+
+    task.spawn(function()
+        backpackFruits = scanWithBid(function(done, total)
+            scanBtn.Text = string.format("Scanning %d/%d...", done, total)
+        end)
+        local total, unlocked = 0, 0
+        for _, e in ipairs(backpackFruits) do
+            total = total + e.value
+            if not e.favorite then unlocked = unlocked + e.value end
+        end
+        statusLbl.Text = string.format("Scanned: %d fruits · Total %s · Unlocked %s",
+            #backpackFruits, fmtVal(total), fmtVal(unlocked))
+        statusLbl.TextColor3 = C.accent
+        scanBtn.Text = "🔍 Scan Backpack"
+        busy = false
+    end)
+end)
+
+-- =================== PREVIEW HANDLER ===================
+previewBtn.MouseButton1Click:Connect(function()
+    if busy then return end
+    if #backpackFruits == 0 then
+        statusLbl.Text = "Scan backpack first"
+        statusLbl.TextColor3 = C.danger
+        return
+    end
+    local username = nameBox.Text:match("^%s*(.-)%s*$")
+    local targetM = parseTarget(amtBox.Text)
+    if username == "" then
+        statusLbl.Text = "Enter a recipient username"
+        statusLbl.TextColor3 = C.danger; return
+    end
+    if targetM <= 0 then
+        statusLbl.Text = "Enter a target (1b / 500m / 250k)"
+        statusLbl.TextColor3 = C.danger; return
+    end
+
+    busy = true
+    previewBtn.Text = "Resolving..."
+    statusLbl.Text = "Looking up " .. username .. "..."
+    statusLbl.TextColor3 = C.muted
+    setConfirm(false); currentPlan = nil; clearPlan()
+
+    task.spawn(function()
+        local ok, rid = pcall(function()
+            return Players:GetUserIdFromNameAsync(username)
+        end)
+        if not ok or not rid then
+            statusLbl.Text = "Username not found: " .. username
+            statusLbl.TextColor3 = C.danger
+            previewBtn.Text = "👁 Preview"
+            busy = false; return
+        end
+
+        -- Build queue: highest value first, skip favorites, fill to target
+        local sorted = {}
+        for _, e in ipairs(backpackFruits) do
+            if not e.favorite and e.value > 0 then table.insert(sorted, e) end
+        end
+        table.sort(sorted, function(a, b) return a.value > b.value end)
+
+        local queue, runningTotal = {}, 0
+        for _, e in ipairs(sorted) do
+            if runningTotal >= targetM then break end
+            table.insert(queue, e)
+            runningTotal = runningTotal + e.value
+        end
+
+        if runningTotal < targetM then
+            planLog(string.format("⚠️ Not enough: only %s available (need %s)",
+                fmtVal(runningTotal), fmtVal(targetM)), C.danger)
+            planLog(string.format("Unlocked pool: %d fruits", #sorted), C.muted)
+            statusLbl.Text = "Insufficient unlocked value in backpack"
+            statusLbl.TextColor3 = C.danger
+            previewBtn.Text = "👁 Preview"
+            busy = false; return
+        end
+
+        -- Batches of 20
+        local batches = {}
+        for i = 1, #queue, BATCH_SIZE do
+            local b, bv = {}, 0
+            for j = i, math.min(i + BATCH_SIZE - 1, #queue) do
+                table.insert(b, queue[j]); bv = bv + queue[j].value
+            end
+            table.insert(batches, { fruits = b, value = bv })
+        end
+
+        -- Show plan
+        planLog(string.format("To: %s (id %d)", username, rid), C.blue)
+        planLog(string.format("Target: %s · Actual: %s",
+            fmtVal(targetM), fmtVal(runningTotal)), C.gold)
+        planLog(string.format("Batches: %d · Fruits: %d", #batches, #queue), C.muted)
+        planLog("─────────────", C.border)
+        for i, batch in ipairs(batches) do
+            planLog(string.format("Batch %d: %d fruits · %s",
+                i, #batch.fruits, fmtVal(batch.value)), C.accent)
+            for _, e in ipairs(batch.fruits) do
+                local mut = e.mutation ~= "" and e.mutation or "None"
+                planLog(string.format("  %s [%s] · %s",
+                    e.name, mut, fmtVal(e.value)), C.muted)
+            end
+        end
+
+        currentPlan = { batches = batches, recipientId = rid,
+                        username = username, total = runningTotal, target = targetM }
+        setConfirm(true)
+        statusLbl.Text = string.format("Plan ready: %d fruits · %s → %s",
+            #queue, fmtVal(runningTotal), username)
+        statusLbl.TextColor3 = C.accent
+        previewBtn.Text = "👁 Preview"
+        busy = false
+    end)
+end)
+
+-- =================== CONFIRM HANDLER ===================
+confirmBtn.MouseButton1Click:Connect(function()
+    if busy or not currentPlan then return end
+    busy = true
+    setConfirm(false)
+    previewBtn.Active = false; scanBtn.Active = false
+
+    task.spawn(function()
+        local plan = currentPlan
+        local totalSent, totalVal = 0, 0
+
+        for i, batch in ipairs(plan.batches) do
+            statusLbl.Text = string.format("Sending batch %d/%d...",
+                i, #plan.batches)
+            statusLbl.TextColor3 = C.gold
+
+            local items = {}
+            for j, fruit in ipairs(batch.fruits) do
+                items[j] = { Category = "HarvestedFruits", ItemKey = fruit.id, Count = 1 }
+            end
+            local note = fmtVal(batch.value)
+
+            local ok, err = pcall(function()
+                Networking.Mailbox.SendBatch:Fire(plan.recipientId, items, note)
+            end)
+
+            if ok then
+                totalSent = totalSent + #batch.fruits
+                totalVal  = totalVal + batch.value
+                planLog(string.format("✓ Batch %d/%d sent (%s)",
+                    i, #plan.batches, fmtVal(batch.value)), C.accent)
+                -- Remove sent fruits from backpack list
+                for _, fruit in ipairs(batch.fruits) do
+                    for k = #backpackFruits, 1, -1 do
+                        if backpackFruits[k].id == fruit.id then
+                            table.remove(backpackFruits, k); break
+                        end
+                    end
+                end
+            else
+                planLog(string.format("✗ Batch %d failed: %s",
+                    i, tostring(err):sub(1,40)), C.danger)
+                statusLbl.Text = "Batch " .. i .. " failed"
+                statusLbl.TextColor3 = C.danger
+                break
+            end
+
+            if i < #plan.batches then
+                for cd = BATCH_COOLDOWN, 1, -1 do
+                    statusLbl.Text = string.format("Cooldown %ds before batch %d/%d...",
+                        cd, i+1, #plan.batches)
+                    task.wait(1)
+                end
+            end
+        end
+
+        planLog("─────────────", C.border)
+        planLog(string.format("DONE · Sent %d fruits · %s to %s",
+            totalSent, fmtVal(totalVal), plan.username), C.accent)
+        statusLbl.Text = string.format("Complete: %s sent to %s",
+            fmtVal(totalVal), plan.username)
+        statusLbl.TextColor3 = C.accent
+        currentPlan = nil
+        previewBtn.Active = true; scanBtn.Active = true
+        busy = false
+    end)
+end)
+
+print("[MailByValue] Loaded. Mobile:", IS_MOBILE)
